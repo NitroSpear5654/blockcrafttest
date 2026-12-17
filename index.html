@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mini Minecraft HTML - Infinite Chunks</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+    body { overflow: hidden; background: #87ceeb; font-family: 'Courier New', monospace; }
+    #crosshair {
+      position: fixed; top: 50%; left: 50%;
+      width: 18px; height: 18px;
+      transform: translate(-50%, -50%);
+      pointer-events: none; z-index: 10;
+    }
+    #crosshair::before, #crosshair::after {
+      content: ''; position: absolute; background: rgba(255, 255, 255, 0.85);
+    }
+    #crosshair::before { top: 8px; left: 0; width: 18px; height: 2px; }
+    #crosshair::after { top: 0; left: 8px; width: 2px; height: 18px; }
+
+    #hud {
+      position: fixed; top: 12px; left: 12px;
+      background: rgba(0, 0, 0, 0.5);
+      color: #fff; padding: 8px 12px;
+      font-size: 13px; border: 2px solid #444;
+      pointer-events: none; z-index: 10;
+    }
+
+    #overlay {
+      position: fixed; inset: 0;
+      background: rgba(0, 0, 0, 0.65);
+      color: #fff; display: flex; flex-direction: column;
+      align-items: center; justify-content: center;
+      text-align: center; z-index: 20; cursor: pointer;
+    }
+    #overlay h1 { font-size: 2.4rem; margin-bottom: 12px; text-shadow: 2px 2px #000; }
+    #overlay p { font-size: 1.05rem; line-height: 1.6; max-width: 500px; }
+
+    #hotbar {
+      position: fixed; bottom: 18px; left: 50%;
+      transform: translateX(-50%);
+      display: flex; gap: 8px; padding: 8px;
+      background: rgba(0, 0, 0, 0.55);
+      border: 3px solid #333; z-index: 10;
+    }
+    .slot {
+      width: 56px; height: 56px;
+      border: 3px solid #777;
+      display: flex; flex-direction: column;
+      align-items: center; justify-content: center;
+      color: #fff; font-size: 11px; font-weight: bold;
+      text-shadow: 1px 1px #000;
+    }
+    .slot.active { border-color: #fff; transform: scale(1.08); }
+    .swatch { width: 24px; height: 24px; margin-bottom: 4px; border: 1px solid #000; }
+  </style>
+</head>
+<body>
+  <div id="crosshair"></div>
+  <div id="hud">XYZ: 0 / 12 / 0 | Chunk: 0, 0</div>
+
+  <div id="overlay">
+    <h1>MINI MINECRAFT</h1>
+    <p>
+      <strong>Click anywhere to play</strong><br><br>
+      <strong>W A S D</strong>: Move &bull; <strong>Space</strong>: Jump &bull; <strong>Mouse</strong>: Look<br>
+      <strong>Left Click</strong>: Break Block &bull; <strong>Right Click</strong>: Place Block<br>
+      <strong>1 - 5</strong> or <strong>Scroll</strong>: Select Block &bull; <strong>ESC</strong>: Pause
+    </p>
+  </div>
+
+  <div id="hotbar"></div>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com",
+        "three/addons/": "https://unpkg.com"
+      }
+    }
+  </script>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
+
+    // 1. Scene, Camera, Renderer
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x87ceeb);
+    scene.fog = new THREE.Fog(0x87ceeb, 24, 52);
+
+    const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+    camera.position.set(0, 14, 0);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: false });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    document.body.appendChild(renderer.domElement);
+
+    // 2. Lighting
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.75);
+    scene.add(ambientLight);
+    const dirLight = new THREE.DirectionalLight(0xffffff, 0.65);
+    dirLight.position.set(25, 50, 20);
+    scene.add(dirLight);
+
+    // 3. Procedural Pixel Textures
+    function createBlockTexture(baseHex, noiseHex, topGrass = false) {
+      const canvas = document.createElement('canvas');
+      canvas.width = 16;
+      canvas.height = 16;
+      const ctx = canvas.getContext('2d');
+
+      ctx.fillStyle = baseHex;
+      ctx.fillRect(0, 0, 16, 16);
+
+      for (let x = 0; x < 16; x++) {
+        for (let y = 0; y < 16; y++) {
+          if (Math.random() > 0.55) {
+            ctx.fillStyle = noiseHex;
+            ctx.fillRect(x, y, 1, 1);
+          }
+        }
+      }
+
+      if (topGrass) {
+        ctx.fillStyle = '#4ea832';
+        ctx.fillRect(0, 0, 16, 4);
+        for (let x = 0; x < 16; x++) {
+          if (Math.random() > 0.4) ctx.fillRect(x, 4, 1, 2);
+        }
+      }
+
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.magFilter = THREE.NearestFilter;
+      tex.minFilter = THREE.NearestFilter;
+      tex.colorSpace = THREE.SRGBColorSpace;
+      return tex;
+    }
+
+    const grassTopMat = new THREE.MeshLambertMaterial({ map: createBlockTexture('#55b337', '#44962b') });
+    const grassSideMat = new THREE.MeshLambertMaterial({ map: createBlockTexture('#7c5638', '#63432a', true) });
+    const dirtMat = new THREE.MeshLambertMaterial({ map: createBlockTexture('#7c5638', '#63432a') });
+    const stoneMat = new THREE.MeshLambertMaterial({ map: createBlockTexture('#888888', '#6e6e6e') });
+    const woodMat = new THREE.MeshLambertMaterial({ map: createBlockTexture('#6b4c2a', '#4f371d') });
+    const leafMat = new THREE.MeshLambertMaterial({ map: createBlockTexture('#3a8726', '#2b691b') });
+    const plankMat = new THREE.MeshLambertMaterial({ map: createBlockTexture('#b8945f', '#9c7b4b') });
+
+    const BLOCK_TYPES = [
+      { name: 'Grass', color: '#55b337', material: [grassSideMat, grassSideMat, grassTopMat, dirtMat, grassSideMat, grassSideMat] },
+      { name: 'Dirt', color: '#7c5638', material: dirtMat },
+      { name: 'Stone', color: '#888888', material: stoneMat },
+      { name: 'Planks', color: '#b8945f', material: plankMat },
+      { name: 'Leaves', color: '#3a8726', material: leafMat }
+    ];
+
+    let selectedSlot = 0;
+
+    // 4. Hotbar UI
+    const hotbarEl = document.getElementById('hotbar');
+    function renderHotbar() {
+      hotbarEl.innerHTML = '';
+      BLOCK_TYPES.forEach((b, idx) => {
+        const slot = document.createElement('div');
+        slot.className = 'slot' + (idx === selectedSlot ? ' active' : '');
+        slot.innerHTML = `<div class="swatch" style="background:${b.color}"></div><span>${idx + 1}. ${b.name}</span>`;
+        hotbarEl.appendChild(slot);
+      });
+    }
+    renderHotbar();
+
+    // 5. Deterministic Seeded Random & Terrain Noise
+    function hash2D(x, z) {
+      let n = Math.sin(x * 127.1 + z * 311.7) * 43758.5453123;
+      return n - Math.floor(n);
+    }
+
+    function valueNoise(x, z) {
+      const ix = Math.floor(x);
+      const iz = Math.floor(z);
+      const fx = x - ix;
+      const fz = z - iz;
+      const ux = fx * fx * (3 - 2 * fx);
+      const uz = fz * fz * (3 - 2 * fz);
+
+      const a = hash2D(ix, iz);
+      const b = hash2D(ix + 1, iz);
+      const c = hash2D(ix, iz + 1);
+      const d = hash2D(ix + 1, iz + 1);
+
+      return a + (b - a) * ux + (c - a) * uz + (a - b - c + d) * ux * uz;
+    }
+
+    function getTerrainHeight(x, z) {
+      const hills = valueNoise(x * 0.06, z * 0.06) * 7;
+      const detail = valueNoise(x * 0.18 + 50, z * 0.18 + 50) * 2.5;
+      return Math.floor(hills + detail) + 3;
+    }
+
+    // 6. Infinite Chunk Manager
+    const CHUNK_SIZE = 12;
+    const RENDER_DISTANCE = 3; // Chunks radius around player
+    const boxGeo = new THREE.BoxGeometry(1, 1, 1);
+
+    const blocks = new Map();        // "x,y,z" -> Mesh
+    const loadedChunks = new Map();  // "cx,cz" -> Group
+    const playerEdits = new Map();   // "x,y,z" -> material or null (broken)
+
+    const blockKey = (x, y, z) => `${x},${y},${z}`;
+    const chunkKey = (cx, cz) => `${cx},${cz}`;
+
+    function addBlockToChunk(x, y, z, material, group) {
+      const k = blockKey(x, y, z);
+      if (blocks.has(k)) return;
+      const mesh = new THREE.Mesh(boxGeo, material);
+      mesh.position.set(x, y, z);
+      mesh.userData = { x, y, z };
+      group.add(mesh);
+      blocks.set(k, mesh);
+    }
+
+    function removeBlock(x, y, z) {
+      const k = blockKey(x, y, z);
+      const mesh = blocks.get(k);
+      if (!mesh) return;
+      if (mesh.parent) mesh.parent.remove(mesh);
+      blocks.delete(k);
+      playerEdits.set(k, null);
+    }
+
+    function placeBlock(x, y, z, material) {
+      const k = blockKey(x, y, z);
+      if (blocks.has(k)) return;
+      const cx = Math.floor(x / CHUNK_SIZE);
+      const cz = Math.floor(z / CHUNK_SIZE);
+      const group = loadedChunks.get(chunkKey(cx, cz));
+      if (!group) return;
+      addBlockToChunk(x, y, z, material, group);
+      playerEdits.set(k, material);
+    }
+
+    function generateChunk(cx, cz) {
+      const ck = chunkKey(cx, cz);
+      if (loadedChunks.has(ck)) return;
+
+      const group = new THREE.Group();
+      const startX = cx * CHUNK_SIZE;
+      const startZ = cz * CHUNK_SIZE;
+
+      for (let lx = 0; lx < CHUNK_SIZE; lx++) {
+        for (let lz = 0; lz < CHUNK_SIZE; lz++) {
+          const wx = startX + lx;
+          const wz = startZ + lz;
+          const height = getTerrainHeight(wx, wz);
+
+          // Only generate surface + 2 underground layers for fast performance
+          for (let wy = height - 2; wy <= height; wy++) {
+            const bk = blockKey(wx, wy, wz);
+            if (playerEdits.has(bk)) continue;
+
+            let mat = stoneMat;
+            if (wy === height) mat = BLOCK_TYPES[0].material;
+            else if (wy >= height - 1) mat = dirtMat;
+
+            addBlockToChunk(wx, wy, wz, mat, group);
+          }
+
+          // Deterministic trees (keep away from chunk borders so leaves stay inside)
+          if (lx >= 2 && lx <= CHUNK_SIZE - 3 && lz >= 2 && lz <= CHUNK_SIZE - 3) {
+            if (hash2D(wx * 3.1, wz * 7.3) < 0.022) {
+              const trunkTop = height + 4;
+              for (let ty = height + 1; ty <= trunkTop; ty++) {
+                if (!playerEdits.has(blockKey(wx, ty, wz))) {
+                  addBlockToChunk(wx, ty, wz, woodMat, group);
+                }
+              }
+              for (let ox = -2; ox <= 2; ox++) {
+                for (let oz = -2; oz <= 2; oz++) {
+                  for (let oy = trunkTop - 1; oy <= trunkTop + 1; oy++) {
+                    if (Math.abs(ox) + Math.abs(oz) + Math.abs(oy - trunkTop) <= 3) {
+                      const bx = wx + ox, bz = wz + oz;
+                      if (!playerEdits.has(blockKey(bx, oy, bz))) {
+                        addBlockToChunk(bx, oy, bz, leafMat, group);
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // Restore any player-placed blocks in this chunk
+      for (const [bk, mat] of playerEdits.entries()) {
+        if (mat === null) continue;
+        const [bx, by, bz] = bk.split(',').map(Number);
+        if (Math.floor(bx / CHUNK_SIZE) === cx && Math.floor(bz / CHUNK_SIZE) === cz) {
+          addBlockToChunk(bx, by, bz, mat, group);
+        }
+      }
+
+      scene.add(group);
+      loadedChunks.set(ck, group);
+    }
+
+    function unloadChunk(cx, cz) {
+      const ck = chunkKey(cx, cz);
+      const group = loadedChunks.get(ck);
+      if (!group) return;
+
+      for (const child of group.children) {
+        const { x, y, z } = child.userData;
+        blocks.delete(blockKey(x, y, z));
+      }
+      scene.remove(group);
+      loadedChunks.delete(ck);
+    }
+
+    let lastChunkX = null;
+    let lastChunkZ = null;
+
+    function updateChunks() {
+      const pcx = Math.floor(camera.position.x / CHUNK_SIZE);
+      const pcz = Math.floor(camera.position.z / CHUNK_SIZE);
+
+      if (pcx === lastChunkX && pcz === lastChunkZ) return;
+      lastChunkX = pcx;
+      lastChunkZ = pcz;
+
+      const needed = new Set();
+      for (let dx = -RENDER_DISTANCE; dx <= RENDER_DISTANCE; dx++) {
+        for (let dz = -RENDER_DISTANCE; dz <= RENDER_DISTANCE; dz++) {
+          const cx = pcx + dx;
+          const cz = pcz + dz;
+          needed.add(chunkKey(cx, cz));
+          generateChunk(cx, cz);
+        }
+      }
+
+      for (const ck of loadedChunks.keys()) {
+        if (!needed.has(ck)) {
+          const [cx, cz] = ck.split(',').map(Number);
+          unloadChunk(cx, cz);
+        }
+      }
+    }
+
+    // Generate initial chunks around spawn
+    updateChunks();
+    camera.position.y = getTerrainHeight(0, 0) + 3;
+
+    // 7. Pointer Lock & Controls
+    const controls = new PointerLockControls(camera, document.body);
+    const overlay = document.getElementById('overlay');
+
+    overlay.addEventListener('click', () => controls.lock());
+    controls.addEventListener('lock', () => (overlay.style.display = 'none'));
+    controls.addEventListener('unlock', () => (overlay.style.display = 'flex'));
+
+    const keys = {};
+    document.addEventListener('keydown', (e) => {
+      keys[e.code] = true;
+      if (e.code >= 'Digit1' && e.code <= 'Digit5') {
+        selectedSlot = Number(e.code.replace('Digit', '')) - 1;
+        renderHotbar();
+      }
+    });
+    document.addEventListener('keyup', (e) => (keys[e.code] = false));
+
+    window.addEventListener('wheel', (e) => {
+      if (!controls.isLocked) return;
+      selectedSlot = (selectedSlot + (e.deltaY > 0 ? 1 : -1) + BLOCK_TYPES.length) % BLOCK_TYPES.length;
+      renderHotbar();
+    });
+
+    // 8. Raycasting (Break & Place Blocks)
+    const raycaster = new THREE.Raycaster();
+    raycaster.far = 6;
+    const center = new THREE.Vector2(0, 0);
+
+    window.addEventListener('mousedown', (e) => {
+      if (!controls.isLocked) return;
+      raycaster.setFromCamera(center, camera);
+
+      // Collect meshes only from nearby chunks for fast raycasting
+      const nearbyMeshes = [];
+      const pcx = Math.floor(camera.position.x / CHUNK_SIZE);
+      const pcz = Math.floor(camera.position.z / CHUNK_SIZE);
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          const grp = loadedChunks.get(chunkKey(pcx + dx, pcz + dz));
+          if (grp) nearbyMeshes.push(...grp.children);
+        }
+      }
+
+      const hits = raycaster.intersectObjects(nearbyMeshes, false);
+      if (hits.length === 0) return;
+
+      const hit = hits[0];
+      const { x, y, z } = hit.object.userData;
+
+      if (e.button === 0) {
+        removeBlock(x, y, z);
+      } else if (e.button === 2) {
+        const nx = x + Math.round(hit.face.normal.x);
+        const ny = y + Math.round(hit.face.normal.y);
+        const nz = z + Math.round(hit.face.normal.z);
+
+        const px = Math.round(camera.position.x);
+        const pyFeet = Math.round(camera.position.y - 1.5);
+        const pyHead = Math.round(camera.position.y - 0.5);
+        if (nx === px && nz === Math.round(camera.position.z) && (ny === pyFeet || ny === pyHead)) return;
+
+        placeBlock(nx, ny, nz, BLOCK_TYPES[selectedSlot].material);
+      }
+    });
+
+    window.addEventListener('contextmenu', (e) => e.preventDefault());
+
+    // 9. Physics & Collision
+    let velocityY = 0;
+    let canJump = false;
+    const PLAYER_HEIGHT = 1.65;
+    const PLAYER_RADIUS = 0.3;
+
+    function collidesAt(pos) {
+      const minX = Math.floor(pos.x - PLAYER_RADIUS);
+      const maxX = Math.floor(pos.x + PLAYER_RADIUS);
+      const minY = Math.floor(pos.y - PLAYER_HEIGHT);
+      const maxY = Math.floor(pos.y + 0.15);
+      const minZ = Math.floor(pos.z - PLAYER_RADIUS);
+      const maxZ = Math.floor(pos.z + PLAYER_RADIUS);
+
+      for (let x = minX; x <= maxX; x++) {
+        for (let y = minY; y <= maxY; y++) {
+          for (let z = minZ; z <= maxZ; z++) {
+            if (blocks.has(blockKey(x, y, z))) return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    // 10. Game Loop
+    const hud = document.getElementById('hud');
+    let prevTime = performance.now();
+    const forward = new THREE.Vector3();
+    const right = new THREE.Vector3();
+
+    function animate() {
+      requestAnimationFrame(animate);
+      const now = performance.now();
+      const dt = Math.min((now - prevTime) / 1000, 0.05);
+      prevTime = now;
+
+      if (controls.isLocked) {
+        const speed = 6.0;
+        camera.getWorldDirection(forward);
+        forward.y = 0;
+        forward.normalize();
+        right.crossVectors(forward, camera.up).normalize();
+
+        const move = new THREE.Vector3();
+        if (keys['KeyW']) move.add(forward);
+        if (keys['KeyS']) move.sub(forward);
+        if (keys['KeyD']) move.add(right);
+        if (keys['KeyA']) move.sub(right);
+        if (move.lengthSq() > 0) move.normalize().multiplyScalar(speed * dt);
+
+        camera.position.x += move.x;
+        if (collidesAt(camera.position)) camera.position.x -= move.x;
+
+        camera.position.z += move.z;
+        if (collidesAt(camera.position)) camera.position.z -= move.z;
+
+        if (keys['Space'] && canJump) {
+          velocityY = 7.5;
+          canJump = false;
+        }
+        velocityY -= 20 * dt;
+        camera.position.y += velocityY * dt;
+
+        if (collidesAt(camera.position)) {
+          camera.position.y -= velocityY * dt;
+          if (velocityY < 0) canJump = true;
+          velocityY = 0;
+        } else {
+          canJump = false;
+        }
+
+        // Stream chunks as player moves
+        updateChunks();
+
+        // Rescue player if they dig into the void
+        if (camera.position.y < -15) {
+          const safeY = getTerrainHeight(Math.round(camera.position.x), Math.round(camera.position.z)) + 3;
+          camera.position.y = safeY;
+          velocityY = 0;
+        }
+
+        const cx = Math.floor(camera.position.x / CHUNK_SIZE);
+        const cz = Math.floor(camera.position.z / CHUNK_SIZE);
+        hud.textContent = `XYZ: ${camera.position.x.toFixed(1)} / ${camera.position.y.toFixed(1)} / ${camera.position.z.toFixed(1)} | Chunk: ${cx}, ${cz}`;
+      }
+
+      renderer.render(scene, camera);
+    }
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    animate();
+  </script>
+</body>
+</html>
